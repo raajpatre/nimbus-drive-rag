@@ -80,22 +80,10 @@ In the live test, the app downloaded and embedded **one** changed file, updated 
 
 ## How it works
 
-```mermaid
-flowchart LR
-    A["Google Drive"] --> B["Extract text or run OCR"]
-    B --> C["Chunk and embed with Ollama"]
-    C --> D["SQLite storage"]
-    D --> E["FAISS search"]
-    Q["Question"] --> R["Embed question with Ollama"]
-    R --> E
-    E --> F["Ollama answers from selected passages"]
-    F --> G["Answer with source paths"]
-```
-
-- [Drive connector](nimbus_rag/drive.py) uses OAuth to traverse folders, export native Google Docs as text, and download PDFs, text, and Word files.
-- [Document processing](nimbus_rag/documents.py) normalizes and chunks text. Image-only PDF pages use local OCR via PDFium and RapidOCR.
-- [Storage](nimbus_rag/index.py) keeps chunks, embeddings, and source metadata in SQLite. Drive content fingerprints let subsequent syncs reuse unchanged embeddings.
-- [Search](nimbus_rag/search.py) ranks passages with FAISS cosine similarity. [Ollama](nimbus_rag/models.py) generates an answer from those passages, and [the API](nimbus_rag/api.py) maps the cited excerpts back to source paths.
+1. **Fetch files from Drive.** The [Drive connector](nimbus_rag/drive.py) uses OAuth to walk the folder tree, export native Google Docs, and download PDFs, text, and Word files.
+2. **Prepare searchable passages.** [Document processing](nimbus_rag/documents.py) extracts and chunks text, using PDFium and RapidOCR on scanned pages. [Ollama](nimbus_rag/models.py) embeds each passage. [SQLite](nimbus_rag/index.py) stores the text, vectors, and source paths so subsequent syncs can reuse unchanged files.
+3. **Find relevant passages.** Ollama embeds the question, and [FAISS](nimbus_rag/search.py) ranks stored passages by cosine similarity.
+4. **Answer with sources.** Ollama answers using the retrieved passages. [The API](nimbus_rag/api.py) maps the cited passages back to their original file paths.
 
 This is a single-user local app. Search uses the documents visible to the Google account that authorized the sync.
 
