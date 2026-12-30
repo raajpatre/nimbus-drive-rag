@@ -1,10 +1,23 @@
 # Nimbus Drive RAG
 
-Sync a Google Drive folder and its subfolders, then ask questions and get answers with file citations. The API also supports syncing a single file.
+Ask a question about the documents in a Google Drive folder and get an answer with the file it came from. Nimbus is a local FastAPI app that uses FAISS to find relevant passages and Ollama to answer from them.
 
-## Local setup
+**What are the payment terms with Kaveri Logistics?**
 
-Use Python 3.11 or newer and [Ollama](https://ollama.com/download). Run these commands from the project root. Start Ollama with the app or run `ollama serve` in another terminal.
+```json
+{
+  "answer": "45 days from the invoice date",
+  "sources": ["Edge_Cases/Vendor_Agreement_Scanned.pdf"]
+}
+```
+
+That response came from the live demo. The agreement is a scanned PDF. Nimbus extracted its text with OCR, indexed it, and cited the original file.
+
+## Get it running
+
+### 1. Install the dependencies
+
+Use Python 3.11+ and [Ollama](https://ollama.com/download). Start the Ollama app or run `ollama serve` in a separate terminal. Then run these commands from the project folder.
 
 ```sh
 python3 -m venv .venv
@@ -14,93 +27,84 @@ ollama pull nomic-embed-text
 ollama pull llama3.2:3b
 ```
 
-If the models are already installed, skip the pulls. The API uses `http://127.0.0.1:11434` by default. Set `OLLAMA_URL` if your instance uses a different address. `OLLAMA_EMBED_MODEL` and `OLLAMA_CHAT_MODEL` override the model defaults. Re-sync after changing the embedding model.
+### 2. Connect Google Drive
 
-## Connect Google Drive
+1. Enable the [Google Drive API](https://console.cloud.google.com/apis/library/drive.googleapis.com) in a Google Cloud project. In **Google Auth platform**, configure the consent screen and add your Google account as a test user if the app is **External** and in **Testing**.
+2. Add the `https://www.googleapis.com/auth/drive.readonly` scope under **Data Access**. Create a **Desktop app** OAuth client under **Clients** and save the downloaded file as `credentials.json` in the project folder. [Google Drive OAuth guide](https://developers.google.com/workspace/drive/api/quickstart/python)
+3. Create a Drive folder named `Nimbus_RAG_Test`. Upload the contents of `nimbus_sample_data/drive_upload/` from [the sample ZIP](nimbus_sample_data.zip), keeping its subfolders. For the native Docs test, open `Compliance_Policy.docx` and `Leave_Policy.docx`, choose **File → Save as Google Docs** for each, and move the Word originals to the Bin once the copies are ready.
+4. Copy the folder ID from its Drive URL. Run the authorization command, approve access in the browser, and start the API.
 
-1. In [Google Cloud Console](https://console.cloud.google.com/), select or create a project and enable the [Google Drive API](https://console.cloud.google.com/apis/library/drive.googleapis.com).
-2. In Google Auth platform, configure Branding and Audience. If you use an External app in Testing, add your Google account as a test user. Under Data Access, add `https://www.googleapis.com/auth/drive.readonly`. The OAuth scope allows reading Drive files visible to the signed-in account. The app reads the configured file or folder tree.
-3. Under Clients, create an OAuth client of type **Desktop app**. Download its JSON to the project root as `credentials.json`. Follow the [Google Drive Python quickstart](https://developers.google.com/workspace/drive/api/quickstart/python) for the console steps.
-4. Create a `Nimbus_RAG_Test` folder in Drive and upload the contents of `nimbus_sample_data/drive_upload/` from the ZIP, keeping the subfolders. For the sample's native Google Docs export check, convert `Compliance_Policy.docx` and `Leave_Policy.docx` using **File → Save as Google Docs** and remove the two uploaded Word originals. Open your Drive folder and copy its ID from `https://drive.google.com/drive/folders/<FOLDER_ID>`.
-5. Run the authorization command and approve read-only access in the browser. Then start the API.
+```sh
+python -m nimbus_rag.drive
+export DRIVE_FOLDER_ID='your-drive-folder-id'
+python -m uvicorn nimbus_rag.api:app --host 127.0.0.1 --port 8000
+```
 
-   ```sh
-   python -m nimbus_rag.drive
-   export DRIVE_FOLDER_ID='paste-your-folder-id-here'
-   python -m uvicorn nimbus_rag.api:app --host 127.0.0.1 --port 8000
-   ```
+The authorization command saves `token.json` locally. Run it again if your authorization expires. Both OAuth files and the local index are ignored by Git.
 
-The authorization command saves `token.json` locally. The project ignores both OAuth JSON files and the database directory. If Google revokes or expires your testing authorization, run the authorization command again.
+### 3. Sync and ask a question
 
-For single-file mode, leave `DRIVE_FOLDER_ID` unset and set `DRIVE_FILE_ID` to the ID in the file's Drive link. If both are set, the folder takes precedence.
-
-## Sync and verify
-
-Open [Swagger UI](http://127.0.0.1:8000/docs) or use these commands from a second terminal.
+Open [the interactive API docs](http://127.0.0.1:8000/docs) or run these commands in a second terminal.
 
 ```sh
 curl --fail-with-body -sS -X POST http://127.0.0.1:8000/sync-drive
 
 curl --fail-with-body -sS http://127.0.0.1:8000/ask \
   -H 'Content-Type: application/json' \
-  -d '{"query":"How many days after delivery can a customer request a refund?"}'
+  -d '{"query":"What are the payment terms with Kaveri Logistics?"}'
 ```
 
-The folder sync response shows the number of folders scanned, files found, documents indexed, and chunks indexed, along with the path and reason for each skipped file. Native Google Docs are exported to text. Uploaded Word files can also be parsed directly. Password-protected PDFs, corrupt files, empty files, and unsupported image files appear in the skip report.
+`/sync-drive` reports what it indexed, reused, and skipped, including the reason for each skipped file. `/ask` returns an answer and a list of source paths relative to the Drive folder.
 
-The original policy gives a **14-day** window and cites `Policies/Refund_Policy.pdf` in folder mode. Single-file mode gives the filename alone.
-
-## Scanned PDFs
-
-The dependencies in `requirements.txt` include PDFium for rendering and RapidOCR with ONNX Runtime for local text recognition. The app reads the embedded text first and runs OCR on pages without text. Folder sync automatically retries PDFs that the previous text-only parser skipped for lack of text. After indexing, an unchanged scan reuses its embeddings like other documents.
-
-Ask “What are the payment terms with Kaveri Logistics?” The sample agreement says **45 days from the invoice date** and the source is `Edge_Cases/Vendor_Agreement_Scanned.pdf`.
-
-## Test incremental folder sync
-
-Folder sync lists the tree and compares the content fingerprints or revision identifiers reported by Drive. Only new or changed content is downloaded and embedded. A path change with the same content reuses the saved embeddings and updates the citation. Files absent from the new listing are removed from folder search. The API commits these changes together after a successful scan.
-
-Ordinary questions search current files. Ask for a historical policy or mention a year to include the sample's `Archive/` files.
-
-1. Sync the original folder once. The first sync after upgrading an existing index also seeds revision metadata.
-2. In `Policies`, use **Manage versions → Upload new version** on `Refund_Policy.pdf` and select `nimbus_sample_data/sync_changes/Refund_Policy.pdf` from the ZIP. This keeps the original Drive ID.
-3. In `SOPs`, rename `IT_Security_SOP.txt` to `SOP-SEC-014.txt`. In `HR`, move `Leave_Policy.docx` or its converted Google Doc to the Drive trash.
-4. Call `POST /sync-drive` again. With the rest of the folder unchanged, the result should report one download, one re-embedded document, one updated path, and one removed document.
-
-In the live Drive test, this sync downloaded and re-embedded one document, updated one source path, and removed one document from search. The intern leave question returned an empty source list until the policy was restored as a native Google Doc. An unchanged repeat sync reported zero downloads and zero documents re-embedded.
+For a single file, set `DRIVE_FILE_ID` and unset `DRIVE_FOLDER_ID`. Ollama defaults to `http://127.0.0.1:11434`. Override it with `OLLAMA_URL`, or change models with `OLLAMA_EMBED_MODEL` and `OLLAMA_CHAT_MODEL`. Sync again after changing the embedding model.
 
 ## Verified sample outputs
 
-These responses came from `POST /ask` against the live-synced Nimbus folder after the incremental edits and the native Google Docs export check. The two Google Docs appear by their folder-relative titles.
+These results and the scanned agreement example above came from the live-synced Nimbus folder. The table reflects the updated refund policy, the renamed SOP, and both policies after conversion to native Google Docs.
 
-| Query | API response |
-| --- | --- |
-| How many days after delivery can a customer request a refund under the current policy? | `{"answer":"10","sources":["Policies/Refund_Policy.pdf"]}` |
-| How long are customer invoices retained under the compliance policy? | `{"answer":"8 years","sources":["Policies/Compliance_Policy"]}` |
-| How many earned leaves does an intern get? | `{"answer":"6","sources":["HR/Leave_Policy"]}` |
-| What is the deadline for reporting a lost laptop to the IT helpdesk? | `{"answer":"2 hours","sources":["SOPs/SOP-SEC-014.txt"]}` |
-| What are the payment terms with Kaveri Logistics? | `{"answer":"45 days from the invoice date","sources":["Edge_Cases/Vendor_Agreement_Scanned.pdf"]}` |
-| What is our stock option policy? | `{"answer":"I couldn't find that in the synced documents.","sources":[]}` |
+| Question | Answer returned | Source returned |
+| --- | --- | --- |
+| How many days after delivery can a customer request a refund under the current policy? | `10` | `Policies/Refund_Policy.pdf` |
+| How long are customer invoices retained under the compliance policy? | `8 years` | `Policies/Compliance_Policy` |
+| How many earned leaves does an intern get? | `6` | `HR/Leave_Policy` |
+| What is the deadline for reporting a lost laptop to the IT helpdesk? | `2 hours` | `SOPs/SOP-SEC-014.txt` |
+| What is our stock option policy? | `I couldn't find that in the synced documents.` | `[]` |
 
-## Tests
+### Try the incremental sync
 
-Run the integration tests with Ollama running and both models installed. The tests simulate Drive HTTP responses using the bundled sample files. Parsing, storage, ranking, and answer generation run normally.
+1. Sync the original sample folder. The original refund window is **14 days**.
+2. In Drive, open **Manage versions → Upload new version** for `Policies/Refund_Policy.pdf` and upload the replacement from `nimbus_sample_data/sync_changes/` in the ZIP. This preserves the Drive file ID.
+3. Rename `SOPs/IT_Security_SOP.txt` to `SOP-SEC-014.txt` and move `HR/Leave_Policy` to the Bin. Call `POST /sync-drive` again.
+
+In the live test, the app downloaded and embedded **one** changed file, updated **one** citation path, and removed **one** policy from search. The refund answer changed to **10 days**, the SOP citation used its new name, and the leave question returned an empty source list. A repeat sync downloaded and embedded **zero** files. The leave answer in the table comes from a native Google Docs copy added to the folder later.
+
+## How it works
+
+```mermaid
+flowchart LR
+    A["Google Drive"] --> B["Extract text or run OCR"]
+    B --> C["Chunk and embed with Ollama"]
+    C --> D["SQLite storage"]
+    D --> E["FAISS search"]
+    Q["Question"] --> R["Embed question with Ollama"]
+    R --> E
+    E --> F["Ollama answers from selected passages"]
+    F --> G["Answer with source paths"]
+```
+
+- [Drive connector](nimbus_rag/drive.py) uses OAuth to traverse folders, export native Google Docs as text, and download PDFs, text, and Word files.
+- [Document processing](nimbus_rag/documents.py) normalizes and chunks text. Image-only PDF pages use local OCR via PDFium and RapidOCR.
+- [Storage](nimbus_rag/index.py) keeps chunks, embeddings, and source metadata in SQLite. Drive content fingerprints let subsequent syncs reuse unchanged embeddings.
+- [Search](nimbus_rag/search.py) ranks passages with FAISS cosine similarity. [Ollama](nimbus_rag/models.py) generates an answer from those passages, and [the API](nimbus_rag/api.py) maps the cited excerpts back to source paths.
+
+This is a single-user local app. Search uses the documents visible to the Google account that authorized the sync.
+
+## Run the tests
+
+With Ollama running and both models installed, run:
 
 ```sh
 python -m unittest discover -s tests -v
 ```
 
-## How it works
-
-| Module | Responsibility |
-| --- | --- |
-| `drive.py` | Gets OAuth authorization, traverses Drive folders with paginated list requests, downloads supported uploads, and exports native Google Docs as text. |
-| `documents.py` and `ocr.py` | Extract embedded text, run local OCR on image-only PDF pages, and prepare passages for indexing. |
-| `models.py` | Calls Ollama in a batch for document embeddings and uses the same embedding model for the question. The chat model sees the retrieved passages and can return an answer or indicate that evidence is missing. |
-| `index.py` | Persists document bytes, chunk text, embeddings, and folder-relative source paths in SQLite. It caches the FAISS index for each loaded snapshot. |
-| `search.py` | Ranks normalized embeddings with FAISS `IndexFlatIP`. The selected vector positions map back to the stored passages and sources. |
-| `api.py` | Exposes sync and query endpoints. Folder sync refreshes changed files and updates the searchable snapshot. The API maps the model's excerpt IDs back to source paths. |
-
-An **embedding** is a vector representation of text. **Cosine similarity** compares the directions of two vectors, so passages about the same topic can rank highly even when the wording differs. **RAG** uses the top passages as context for the language model. It gives the model relevant policy text at query time without retraining it.
-
-The API is a single-user local demo. Its searchable content is determined by what the signed-in Google account can read, including readable material in the sample's Restricted folder. It has no separate per-user permission model.
+The tests simulate Drive responses using the bundled files and run the actual parsing, OCR, FAISS search, and answer generation. They cover native Google Docs export, incremental edits, and source citations.
