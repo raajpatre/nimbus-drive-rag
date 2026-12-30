@@ -20,15 +20,27 @@ class GroundedAnswer(AnswerText):
     source_ids: list[int]
 
 
-def embed(texts: list[str], *, query: bool = False) -> list[list[float]]:
+def embedding_payload(texts: list[str], *, query: bool) -> dict:
     if EMBEDDING_MODEL.split(":")[0] == "nomic-embed-text":
         prefix = "search_query: " if query else "search_document: "
         texts = [prefix + text for text in texts]
 
+    return {"model": EMBEDDING_MODEL, "input": texts, "truncate": False}
+
+
+def embed(texts: list[str], *, query: bool = False) -> list[list[float]]:
     response = httpx.post(
         f"{OLLAMA_URL}/api/embed",
-        json={"model": EMBEDDING_MODEL, "input": texts, "truncate": False},
+        json=embedding_payload(texts, query=query),
         timeout=120,
+    )
+    response.raise_for_status()
+    return response.json()["embeddings"]
+
+
+async def embed_documents(client: httpx.AsyncClient, texts: list[str]) -> list[list[float]]:
+    response = await client.post(
+        f"{OLLAMA_URL}/api/embed", json=embedding_payload(texts, query=False)
     )
     response.raise_for_status()
     return response.json()["embeddings"]

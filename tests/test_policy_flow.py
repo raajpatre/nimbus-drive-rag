@@ -1,5 +1,6 @@
 """Exercise the API with a Drive HTTP fixture and real local Ollama models."""
 
+import asyncio
 import json
 from collections import defaultdict
 from io import BytesIO
@@ -16,9 +17,10 @@ import httpx
 from docx import Document
 from googleapiclient.discovery import build
 
+from nimbus_rag import ingestion, models
 from nimbus_rag.api import app, complete_duration
-from nimbus_rag.drive import FOLDER, GOOGLE_DOC, PDF, TEXT
-from nimbus_rag.index import ParseFailure, load, replace_folder
+from nimbus_rag.drive import FOLDER, GOOGLE_DOC, PDF, TEXT, DriveDocument, DriveFile, FolderListing
+from nimbus_rag.index import IndexedDocument, ParseFailure, load, replace_folder
 from nimbus_rag.search import Chunk
 
 
@@ -137,6 +139,54 @@ class DurationTest(TestCase):
 
 
 class PolicyFlowTest(IsolatedAsyncioTestCase):
+    async def test_sync_overlaps_stages_and_commits_one_snapshot(self):
+        first = DriveFile("first", "first.txt", TEXT, "first.txt", "first-v1")
+        second = DriveFile("second", "second.txt", TEXT, "second.txt", "second-v1")
+        listing = FolderListing("folder", "Test folder", 1, [first, second])
+        first_embedding = asyncio.Event()
+        second_download = asyncio.Event()
+        fail_batch = True
+        original = DriveDocument("old", "old.txt", TEXT, b"Old passage")
+        record = IndexedDocument(original, [("Old passage", [1.0, 0.0])], "old-v1")
+
+        with TemporaryDirectory() as directory:
+            db_path = Path(directory) / "test.sqlite3"
+            replace_folder(db_path, "folder", [record], {"old": "old.txt"}, {}, models.EMBEDDING_MODEL)
+
+            async def download(item):
+                if item == second:
+                    await first_embedding.wait()
+                    corpus = load(db_path, "folder", folder=True)
+                    self.assertEqual([chunk.path for chunk in corpus.chunks], ["old.txt"])
+                    second_download.set()
+                return DriveDocument(item.id, item.name, TEXT, item.id.encode())
+
+            async def embed(_client, texts):
+                if texts == ["first"]:
+                    first_embedding.set()
+                    await second_download.wait()
+                if texts == ["second"] and fail_batch:
+                    raise httpx.ReadTimeout("Simulated embedding failure")
+                return [[1.0, 0.0]]
+
+            with patch("nimbus_rag.models.embed_documents", side_effect=embed):
+                with self.assertRaises(httpx.ReadTimeout):
+                    await asyncio.wait_for(
+                        ingestion.sync_listing("folder", listing, download, db_path), timeout=5
+                    )
+                corpus = load(db_path, "folder", folder=True)
+                self.assertEqual([chunk.path for chunk in corpus.chunks], ["old.txt"])
+
+                fail_batch = False
+                result = await asyncio.wait_for(
+                    ingestion.sync_listing("folder", listing, download, db_path), timeout=5
+                )
+
+            self.assertEqual(result.documents_reembedded, 2)
+            self.assertEqual(result.documents_removed, 1)
+            corpus = load(db_path, "folder", folder=True)
+            self.assertEqual([chunk.path for chunk in corpus.chunks], ["first.txt", "second.txt"])
+
     async def test_sync_ask_and_replace(self):
         with ZipFile(SAMPLE_DATA) as archive:
             original = archive.read("nimbus_sample_data/drive_upload/Policies/Refund_Policy.pdf")
@@ -158,7 +208,7 @@ class PolicyFlowTest(IsolatedAsyncioTestCase):
             ),
             patch("nimbus_rag.drive.drive_service", return_value=service),
         ):
-            async with httpx.AsyncClient(
+            async with app.router.lifespan_context(app), httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app), base_url="http://test"
             ) as client:
                 await self.exercise_endpoints(client, fake_drive, updated, question)
@@ -227,7 +277,7 @@ class PolicyFlowTest(IsolatedAsyncioTestCase):
                 {scan["id"]: legacy_failure},
                 "nomic-embed-text",
             )
-            async with httpx.AsyncClient(
+            async with app.router.lifespan_context(app), httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app), base_url="http://test"
             ) as client:
                 response = await client.post("/sync-drive")
@@ -289,6 +339,21 @@ class PolicyFlowTest(IsolatedAsyncioTestCase):
                         print(question, result, flush=True)
                         self.assertRegex(result["answer"], value)
                         self.assertEqual(result["sources"], [source])
+
+                response = await client.post("/ask", json={
+                    "query": cases[0][0],
+                    "filters": {"folder_path": "Archive/", "file_name": "refund_policy_2024.pdf"},
+                })
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertRegex(response.json()["answer"], r"\b30\b")
+                self.assertEqual(response.json()["sources"], ["Archive/Refund_Policy_2024.pdf"])
+
+                response = await client.post("/ask", json={
+                    "query": cases[0][0],
+                    "filters": {"folder_path": "Archive", "include_archived": False},
+                })
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()["sources"], [])
 
                 updated_id = fake_drive.apply_sync_changes()
                 fake_drive.downloads.clear()

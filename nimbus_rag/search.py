@@ -34,16 +34,32 @@ def build_index(embeddings: list[list[float]]) -> faiss.IndexFlatIP:
 
 
 def retrieve(
-    query: str, query_vector: list[float], corpus: Corpus, limit: int = 5
+    query: str,
+    query_vector: list[float],
+    corpus: Corpus,
+    limit: int = 5,
+    *,
+    folder_path: str | None = None,
+    file_name: str | None = None,
+    include_archived: bool | None = None,
 ) -> list[Chunk]:
     vector_index = corpus.vectors
     if vector_index is None:
         return []
 
-    historical = bool(HISTORICAL_QUERY.search(query))
+    folder = folder_path.strip("/").casefold() if folder_path else ""
+    folder_prefix = f"{folder}/" if folder else ""
+    filename = file_name.casefold() if file_name else ""
+    if include_archived is None:
+        include_archived = folder == "archive" or folder.startswith("archive/") or bool(
+            HISTORICAL_QUERY.search(query)
+        )
+
     candidates = [
         position for position, chunk in enumerate(corpus.chunks)
-        if historical or not chunk.path.casefold().startswith("archive/")
+        if (include_archived or not chunk.path.casefold().startswith("archive/"))
+        and chunk.path.casefold().startswith(folder_prefix)
+        and (not filename or chunk.path.rsplit("/", 1)[-1].casefold() == filename)
     ]
 
     # An exact grade or file code narrows retrieval when it appears in the index.

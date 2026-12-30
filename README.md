@@ -58,6 +58,22 @@ curl --fail-with-body -sS http://127.0.0.1:8000/ask \
 
 For a single file, set `DRIVE_FILE_ID` and unset `DRIVE_FOLDER_ID`. Ollama defaults to `http://127.0.0.1:11434`. Override it with `OLLAMA_URL`, or change models with `OLLAMA_EMBED_MODEL` and `OLLAMA_CHAT_MODEL`. Sync again after changing the embedding model.
 
+### Limit which documents an answer can use
+
+Pass an optional `filters` object to `POST /ask`. This example searches only the archived 2024 refund policy.
+
+```json
+{
+  "query": "How many days after delivery could a customer request a refund?",
+  "filters": {
+    "folder_path": "Archive",
+    "file_name": "Refund_Policy_2024.pdf"
+  }
+}
+```
+
+`folder_path` matches a Drive-relative folder and its subfolders. `file_name` matches the full filename or Google Doc title. Both are case-insensitive and combine to narrow the search. By default, archived files are available for historical questions or requests scoped to `Archive`. Set `include_archived` to `true` or `false` to override that behavior.
+
 ## Verified sample outputs
 
 These results and the scanned agreement example above came from the live-synced Nimbus folder. The table reflects the updated refund policy, the renamed SOP, and both policies after conversion to native Google Docs.
@@ -85,6 +101,8 @@ In the live test, the app downloaded and embedded **one** changed file, updated 
 3. **Find relevant passages.** Ollama embeds the question, and [FAISS](nimbus_rag/search.py) ranks stored passages by cosine similarity.
 4. **Answer with sources.** Ollama answers using the retrieved passages. [The API](nimbus_rag/api.py) maps the cited passages back to their original file paths.
 
+The [async ingestion pipeline](nimbus_rag/ingestion.py) processes up to four changed files at a time. A dedicated worker handles blocking Drive requests while parsing and async embedding requests overlap. Queries can use the previous index during a sync, and SQLite publishes the replacement snapshot in one transaction.
+
 This is a single-user local app. Search uses the documents visible to the Google account that authorized the sync.
 
 ## Run the tests
@@ -95,4 +113,4 @@ With Ollama running and both models installed, run:
 python -m unittest discover -s tests -v
 ```
 
-The tests simulate Drive responses using the bundled files and run the actual parsing, OCR, FAISS search, and answer generation. They cover native Google Docs export, incremental edits, and source citations.
+The tests simulate Drive responses using the bundled files and run the actual parsing, OCR, FAISS search, and answer generation. They cover native Docs export, incremental edits, metadata filters, source citations, and overlapping ingestion stages.
