@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+.DS_Store
+.env
+.env.*
+credentials.json
+token.json
+client_secret*.json
+data/
+
+/AI_Platform_Engineer_RAG_Assignment*.pdf
+/Refund_Policy.pdf
+/Nimbus_RAG_Test/
